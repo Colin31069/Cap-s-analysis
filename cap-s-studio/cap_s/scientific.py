@@ -289,6 +289,8 @@ def stats(values, axis=0):
     n = a.shape[axis]
     mean = np.mean(a, axis=axis)
     sd = np.std(a, axis=axis, ddof=1) if n > 1 else np.full_like(mean, np.nan)
+    if np.ndim(mean) == 0:
+        return float(mean), float(sd), float(sd / np.sqrt(n)), n
     return mean, sd, sd / np.sqrt(n), n
 
 

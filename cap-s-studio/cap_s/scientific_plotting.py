@@ -8,7 +8,44 @@ from .plotting import ERROR_BAND_COLORS
 from .scientific import grouped, stats, pointwise, run_means, error_width, RESULT_SUFFIX
 
 
-def render(ax, result, kind, error="SD", title="", grid=False):
+def render_stage(ax, result, kind, stage, error="SD", title="", grid=False):
+    from .three_stage import curves
+    events, settings = stage
+    ax.clear()
+    groups = grouped(result)
+    colors = {name: ERROR_BAND_COLORS[i % len(ERROR_BAND_COLORS)] for i,name in enumerate(groups)}
+    if kind == "Stage mean + error":
+        for i,(name,_,x,(mean,sd,sem,n)) in enumerate(curves(result,events,settings,kind)):
+            offset=(i-(len(groups)-1)/2)*min(.12,.6/max(1,len(groups)))
+            width=error_width(sd,sem,n,error) if n>1 else None
+            ax.errorbar(x+offset,mean,yerr=width,marker="o",linestyle="none",color=colors[name],capsize=3,label=f"{name} (n={n})")
+        ax.set_xticks(range(3),settings.labels)
+        ax.set_xlabel("Stage (stable interior means)")
+    else:
+        for name,phase,x,(mean,sd,sem,n) in curves(result,events,settings,kind):
+            color=colors[name]
+            ax.plot(x,mean,color=color,label=f"{name} (n={n})" if phase==0 else None)
+            if n>1:
+                width=error_width(sd,sem,n,error)
+                ax.fill_between(x,mean-width,mean+width,color=color,alpha=.18)
+        if kind=="Three-stage normalized":
+            for j in (1,2):
+                ax.axvline(j, color="gray", linestyle="--", linewidth=.8)
+            ax.set_xticks([.5,1.5,2.5],settings.labels)
+            ax.set_xlabel("Normalized stage progress (NOT time)")
+        else:
+            ax.axvline(0,color="gray",linestyle="--",linewidth=.8)
+            ax.set_xlabel("Time relative to event (s)" if result.settings.interval is not None else "Sample index relative to event")
+    ax.set_ylabel(result.settings.y_name)
+    ax.set_title(title or f"{kind} ({error})")
+    ax.legend(loc="best",fontsize=8)
+    if grid:
+        ax.grid(True,alpha=.25)
+
+
+def render(ax, result, kind, error="SD", title="", grid=False, stage=None):
+    if stage is not None:
+        return render_stage(ax,result,kind,stage,error,title,grid)
     ax.clear()
     groups = grouped(result)
     if kind in {"Mean + Error Band", "Raw Curves"}:
@@ -65,7 +102,7 @@ def _append(ws, row):
     ws.append(cells)
 
 
-def export_xlsx(result, path: Path, error="SD", include_pointwise=False):
+def export_xlsx(result, path: Path, error="SD", include_pointwise=False, stage=None, kind=None):
     """Export each run and full raw LCR channels; never overwrite source or output."""
     from openpyxl import Workbook
     path = Path(path)
@@ -137,6 +174,38 @@ def export_xlsx(result, path: Path, error="SD", include_pointwise=False):
             width = error_width(sd, sem, n, error)
             for i, value in enumerate(x):
                 _append(ws, [name, value, n, mean[i], sd[i], sem[i], mean[i]-width[i], mean[i]+width[i]])
+    if stage is not None:
+        from .three_stage import key_for, stage_values, metrics, curves
+        events, stage_settings = stage
+        for key,value in vars(stage_settings).items():
+            _append(provenance, ["Stage: " + key, str(value)])
+        ev_sheet=wb.create_sheet("Events")
+        _append(ev_sheet,["Group","File","Event 1 index","Event 2 index","Event 1 X","Event 2 X","Direction","SNR","Manual","Detection reference"])
+        summary_rows={}
+        per_run=wb.create_sheet("Stage runs")
+        _append(per_run,["Group","File","Channel",*stage_settings.labels,"Delta 2-1","Response (%)","Recovery (%)","Residual 3-1"])
+        for r in result.runs:
+            ev=events[key_for(result,r)]
+            _append(ev_sheet,[r.group,key_for(result,r),ev.first+1,ev.second+1,r.x[ev.first],r.x[ev.second],ev.direction,ev.snr,str(ev.manual),"Cp (pF)" if r.channels else result.settings.y_column])
+            channels=r.channels or {result.settings.y_column:r.raw}
+            for channel,values in channels.items():
+                levels=stage_values(r,ev,stage_settings,values)
+                row=metrics(levels)
+                _append(per_run,[r.group,key_for(result,r),channel,*row])
+                summary_rows.setdefault((r.group,channel),[]).append(row)
+        ws=wb.create_sheet("Stage group stats")
+        _append(ws,["Group","Channel","Metric","n","Mean","SD","SEM"])
+        for (group,channel),rows in summary_rows.items():
+            for name,column in zip((*stage_settings.labels,"Delta","Response (%)","Recovery (%)","Residual"),np.asarray(rows).T):
+                finite=column[np.isfinite(column)]
+                mean,sd,sem,n=stats(finite) if len(finite) else (np.nan,np.nan,np.nan,0)
+                _append(ws,[group,channel,name,n,mean,sd,sem])
+        ws=wb.create_sheet("Stage plot")
+        _append(ws,["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind"])
+        for group,phase,x,(mean,sd,sem,n) in curves(result,events,stage_settings,kind):
+            width=error_width(sd,sem,n,error)
+            for i,v in enumerate(x):
+                _append(ws,[group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind])
     # Exclusive creation even if another program creates the file during export.
     with path.open("xb") as out:
         try:
@@ -147,7 +216,7 @@ def export_xlsx(result, path: Path, error="SD", include_pointwise=False):
             raise
 
 
-def export_csv(result, path: Path, kind, error="SD"):
+def export_csv(result, path: Path, kind, error="SD", stage=None):
     """Export plotted curve statistics or individual run means, with source labels."""
     import csv
     from .csv_safety import spreadsheet_safe_cell
@@ -162,7 +231,15 @@ def export_csv(result, path: Path, kind, error="SD"):
     with path.open("x", encoding="utf-8-sig", newline="") as out:
         try:
             writer = csv.writer(out)
-            if curves:
+            if stage is not None:
+                from .three_stage import curves as stage_curves
+                events,stage_settings=stage
+                writer.writerow(["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind"])
+                for group,phase,x,(mean,sd,sem,n) in stage_curves(result,events,stage_settings,kind):
+                    width=error_width(sd,sem,n,error)
+                    for i,v in enumerate(x):
+                        writer.writerow(safe([group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind]))
+            elif curves:
                 writer.writerow(["Group", "X", "n", "Mean", "SD", "SEM", "Lower", "Upper", "Error", "Y label", "Source files"])
                 for name, (x, (mean, sd, sem, n)) in curves.items():
                     width = error_width(sd, sem, n, error)

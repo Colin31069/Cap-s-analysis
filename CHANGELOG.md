@@ -328,3 +328,9 @@ Append-only record of AI agent changes for this workspace.
 - Added an isolated scientific mode to CAP-S Studio, with LCR Cp/D and configurable CSV/TSV/TXT/XLSX import, descriptive statistics, four plot types, and safe Excel/CSV/image exports. Existing CAP-S drop-aligned workflow is unchanged.
 - Files: cap-s-studio/cap_s/scientific.py, scientific_plotting.py, scientific_gui.py, gui.py; cap-s-studio/tests/test_scientific.py, test_product_entrypoint.py; cap-s-studio/build_portable.py, SCIENTIFIC_MODE.md, README_PORTABLE.md; README.md; docs/change_reports/version_20261222_scientific_mode.html; CHANGELOG.md.
 - Verification: cd cap-s-studio && MPLBACKEND=Agg python -m unittest discover -s tests -q (64 passed); python -m py_compile main.py cap_s/*.py passed; GUI module import passed. GUI native smoke tests and release packaging remain pending.
+
+## 2026-12-22 18:01:41 (Asia/Taipei) — Generic three-stage response mode
+
+- Added configurable bidirectional sustained event detection, normalized phase curves, individual event-aligned curves, stable-stage summaries, review/manual override, and Excel/CSV event and stage export; LCR uses Cp as common reference for D. Original analysis remains unchanged.
+- Files: cap-s-studio/cap_s/three_stage.py, scientific.py, scientific_gui.py, scientific_plotting.py; tests/test_three_stage.py, test_product_entrypoint.py; SCIENTIFIC_MODE.md; CHANGELOG.md; docs/change_reports/version_20261222_three_stage.html.
+- Verification: 70 unit tests passed, Python compilation passed, three locally supplied real CSVs detected and rendered/exported successfully; original user data not committed. GUI native manual smoke test pending.

@@ -24,7 +24,7 @@ class ProductEntrypointTests(unittest.TestCase):
                 self.assertIn("CapSStudio/main.py", archive.namelist())
                 self.assertIn("CapSStudio/SCIENTIFIC_MODE.md", archive.namelist())
                 self.assertIn("CapSStudio/cap_s/gui.py", archive.namelist())
-                for module in ("scientific", "scientific_gui", "scientific_plotting"):
+                for module in ("scientific", "scientific_gui", "scientific_plotting", "three_stage"):
                     self.assertIn(f"CapSStudio/cap_s/{module}.py", archive.namelist())
                 self.assertIn(b"from cap_s.launcher import run", archive.read("CapSStudio/main.py"))
                 self.assertFalse(any("skin_analysis/" in name for name in archive.namelist()))

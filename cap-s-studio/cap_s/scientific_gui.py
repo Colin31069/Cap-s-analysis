@@ -12,6 +12,7 @@ from matplotlib.figure import Figure
 
 from .scientific import Settings, discover, inspect_columns, load, RESULT_SUFFIX
 from .scientific_plotting import render, export_xlsx, export_csv
+from .three_stage import KINDS, StageSettings, analyze as detect_events, read_overrides, key_for
 
 
 class ScientificWindow(tk.Toplevel):
@@ -21,6 +22,7 @@ class ScientificWindow(tk.Toplevel):
         self.geometry("1180x800")
         self.minsize(900, 650)
         self.result = None
+        self.stage_result = None
         self.groups = {}
         self.scanned = None
         self.queue = Queue()
@@ -29,7 +31,7 @@ class ScientificWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         defaults = {"root": "", "source": "LCR", "y": "Cp (pF)", "x": "", "header": "1", "sheet": "",
                     "delimiter": "auto", "scale": "1", "interval": "", "transform": "Raw", "baseline": "1",
-                    "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": ""}
+                    "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": "", "min_stage": "8", "guard": "3", "direction": "Auto", "snr": "6", "stage_labels": "Stage 1, Stage 2, Stage 3", "overrides": ""}
         self.v = {k: tk.StringVar(self, value=v) for k, v in defaults.items()}
         self.aligned = tk.BooleanVar(self, value=False)
         self.grid_enabled = tk.BooleanVar(self, value=False)
@@ -78,15 +80,23 @@ class ScientificWindow(tk.Toplevel):
         self.field("Y 標籤（選填）", "ylabel")
         self.field("轉換", "transform", ("Raw", "Delta", "Percent"))
         self.field("Baseline 筆數", "baseline")
-        self.field("圖表", "kind", ("Scatter + Mean + Error Bar", "Mean + Error Band", "Box Plot + Scatter", "Raw Curves"))
+        self.field("圖表", "kind", ("Scatter + Mean + Error Bar", "Mean + Error Band", "Box Plot + Scatter", "Raw Curves", *KINDS))
         self.field("誤差", "error", ("SD", "SEM", "95% CI"))
         self.field("標題（選填）", "title")
-        self.check("已確認各次量測的 X 可逐點對齊", self.aligned)
+        self.check("依 X 自動逐點對齊（僅一般 Error Band）", self.aligned)
+        self.field("三階段最低穩定筆數", "min_stage")
+        self.field("轉折前後排除筆數", "guard")
+        self.field("第一事件方向", "direction", ("Auto", "Rise", "Fall"))
+        self.field("最低訊噪比", "snr")
+        self.field("三階段名稱（逗號分隔）", "stage_labels")
+        self.field("人工位置 CSV（選填）", "overrides")
+        self.button("選擇人工位置 CSV", self.choose_overrides)
         self.check("顯示格線", self.grid_enabled)
         self.button("分析與製圖", self.analyze)
         self.image_button = self.button("匯出 PNG / PDF / SVG", self.save_image)
         self.xlsx_button = self.button("匯出 Excel 數據與統計", self.save_xlsx)
         self.csv_button = self.button("匯出目前圖表 CSV", self.save_csv)
+        self.review_button = self.button("檢視／修正事件位置", self.review_events)
         right = ttk.Frame(body)
         right.pack(side="right", fill="both", expand=True)
         self.figure = Figure(figsize=(8, 6), layout="constrained")
@@ -129,6 +139,8 @@ class ScientificWindow(tk.Toplevel):
         if self.busy:
             return
         self.result = None
+        self.stage_result = None
+        self.review_button.configure(state="disabled")
         self.image_button.configure(state="disabled")
         self.xlsx_button.configure(state="disabled")
         self.csv_button.configure(state="disabled")
@@ -220,12 +232,21 @@ class ScientificWindow(tk.Toplevel):
             self.image_button.configure(state="disabled")
             self.xlsx_button.configure(state="disabled")
             self.csv_button.configure(state="disabled")
+            self.review_button.configure(state="disabled")
 
     def analyze(self):
         try:
             root, groups, settings = self.root_path(), self.selected_groups(), self.settings()
             if self.v["kind"].get() == "Mean + Error Band" and not self.aligned.get():
-                raise ValueError("請先確認重複量測 X 值具有逐點比較的物理意義。")
+                raise ValueError("一般 Error Band 會依 X 自動對齊。若事件時間不同，請選 Three-stage normalized 或 Event 1 / 2 aligned。")
+            plot_kind = self.v["kind"].get()
+            stage_settings = None
+            overrides = {}
+            if plot_kind in KINDS:
+                stage_settings = StageSettings(min_points=int(self.v["min_stage"].get()), guard_points=int(self.v["guard"].get()),
+                    direction=self.v["direction"].get(), min_snr=float(self.v["snr"].get()),
+                    labels=tuple(s.strip() for s in self.v["stage_labels"].get().split(",")))
+                overrides = read_overrides(self.v["overrides"].get().strip())
             self.invalidate()
             self.set_busy(True)
             self.status.set("分析中…")
@@ -235,7 +256,8 @@ class ScientificWindow(tk.Toplevel):
         def worker():
             try:
                 result = load(root, groups, settings, lambda a,b,c: self.queue.put(("progress", f"{a}/{b} · {c}")))
-                self.queue.put(("result", result))
+                stage = (detect_events(result,stage_settings,overrides),stage_settings) if stage_settings else None
+                self.queue.put(("result", (result,stage)))
             except Exception as exc:
                 self.queue.put(("error", str(exc)))
         threading.Thread(target=worker, daemon=True).start()
@@ -256,10 +278,13 @@ class ScientificWindow(tk.Toplevel):
                     messagebox.showerror("分析失敗", payload, parent=self)
                     return
                 try:
+                    payload,stage = payload
                     self.ax.set_axis_on()
-                    render(self.ax, payload, self.v["kind"].get(), self.v["error"].get(), self.v["title"].get(), self.grid_enabled.get())
+                    render(self.ax, payload, self.v["kind"].get(), self.v["error"].get(), self.v["title"].get(), self.grid_enabled.get(),stage)
                     self.canvas.draw()
                     self.result = payload
+                    self.stage_result = stage
+                    self.review_button.configure(state="normal" if stage else "disabled")
                     self.image_button.configure(state="normal")
                     self.xlsx_button.configure(state="normal")
                     self.csv_button.configure(state="normal")
@@ -299,7 +324,7 @@ class ScientificWindow(tk.Toplevel):
         file = filedialog.asksaveasfilename(parent=self, initialfile="analysis" + RESULT_SUFFIX, defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
         if file:
             try:
-                export_xlsx(self.result, Path(file), self.v["error"].get(), self.aligned.get() and self.v["kind"].get() == "Mean + Error Band")
+                export_xlsx(self.result, Path(file), self.v["error"].get(), self.aligned.get() and self.v["kind"].get() == "Mean + Error Band",self.stage_result,self.v["kind"].get())
                 self.status.set(f"已匯出 {file}")
             except Exception as exc:
                 messagebox.showerror("匯出失敗", str(exc), parent=self)
@@ -310,10 +335,84 @@ class ScientificWindow(tk.Toplevel):
         file = filedialog.asksaveasfilename(parent=self, initialfile="analysis.cap-s-results.csv", defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if file:
             try:
-                export_csv(self.result, Path(file), self.v["kind"].get(), self.v["error"].get())
+                export_csv(self.result, Path(file), self.v["kind"].get(), self.v["error"].get(),self.stage_result)
                 self.status.set(f"已匯出 {file}")
             except Exception as exc:
                 messagebox.showerror("匯出失敗", str(exc), parent=self)
+
+    def choose_overrides(self):
+        path=filedialog.askopenfilename(parent=self,filetypes=[("CSV","*.csv")])
+        if path:
+            self.v["overrides"].set(path)
+
+    def review_events(self):
+        if self.result is None or self.stage_result is None:
+            return
+        import csv
+        from .three_stage import detect, stage_values
+        result=self.result
+        events,settings=self.stage_result
+        dialog=tk.Toplevel(self)
+        dialog.title("事件預覽與手動校正（原始量測序號）")
+        dialog.geometry("900x600")
+        top=ttk.Frame(dialog,padding=8)
+        top.pack(fill="x")
+        keys=[key_for(result,r) for r in result.runs]
+        selected=tk.StringVar(dialog,value=keys[0])
+        combo=ttk.Combobox(top,textvariable=selected,values=keys,state="readonly",width=45)
+        combo.pack(side="left")
+        first,second=tk.StringVar(dialog),tk.StringVar(dialog)
+        for name,var in (("Event 1",first),("Event 2",second)):
+            ttk.Label(top,text=name).pack(side="left",padx=4)
+            ttk.Entry(top,textvariable=var,width=6).pack(side="left")
+        figure=Figure(figsize=(8,4),layout="constrained")
+        ax=figure.add_subplot(111)
+        canvas=FigureCanvasTkAgg(figure,master=dialog)
+        canvas.get_tk_widget().pack(fill="both",expand=True)
+        def update():
+            k=selected.get()
+            r=result.runs[keys.index(k)]
+            e=events[k]
+            first.set(str(e.first+1));second.set(str(e.second+1))
+            ax.clear()
+            ref=r.channels.get("Cp (pF)",r.raw)
+            ax.plot(range(1,len(ref)+1),ref)
+            ax.axvline(e.first+1,color="green",linestyle="--")
+            ax.axvline(e.second+1,color="red",linestyle="--")
+            ax.set_xlabel("Measurement index")
+            ax.set_ylabel("Cp (pF)" if r.channels else result.settings.y_column)
+            canvas.draw_idle()
+        def apply():
+            try:
+                k=selected.get();r=result.runs[keys.index(k)]
+                ref=r.channels.get("Cp (pF)",r.raw)
+                replacement=detect(ref,settings,(int(first.get())-1,int(second.get())-1))
+                events[k]=replacement
+                render(self.ax,result,self.v["kind"].get(),self.v["error"].get(),self.v["title"].get(),self.grid_enabled.get(),self.stage_result)
+                self.canvas.draw_idle()
+                update()
+            except Exception as exc:
+                messagebox.showerror("校正失敗",str(exc),parent=dialog)
+        def save_positions():
+            path=filedialog.asksaveasfilename(parent=dialog,initialfile="events.cap-s-results.csv",defaultextension=".csv")
+            if not path:
+                return
+            try:
+                if not path.lower().endswith(".cap-s-results.csv"):
+                    raise ValueError("檔名須以 .cap-s-results.csv 結尾。")
+                with open(path,"x",encoding="utf-8-sig",newline="") as f:
+                    writer=csv.writer(f);writer.writerow(["File","Event 1 index","Event 2 index"])
+                    for key,e in events.items():
+                        writer.writerow([key,e.first+1,e.second+1])
+                messagebox.showinfo("已匯出","下次分析可選擇此人工位置 CSV。",parent=dialog)
+            except Exception as exc:
+                messagebox.showerror("匯出失敗",str(exc),parent=dialog)
+        ttk.Button(top,text="套用修正",command=apply).pack(side="left",padx=5)
+        ttk.Button(dialog,text="儲存事件位置 CSV",command=save_positions).pack(pady=6)
+        combo.bind("<<ComboboxSelected>>",lambda _:update())
+        update()
+        dialog.transient(self)
+        dialog.grab_set()
 
     def close(self):
         self.closed = True
