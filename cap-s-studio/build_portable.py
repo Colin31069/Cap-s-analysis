@@ -25,7 +25,7 @@ def make_source_zip(output: Path, examples: Path) -> Path:
     target = output / f"{PRODUCT}-source.zip"
     files = [PROJECT / name for name in (
         "main.py", "requirements-error-band.txt", "run_windows.bat", "run_macos.command",
-        "build_windows.bat", "build_portable.py", "create_demo_data.py", "cap_s.spec", "README_PORTABLE.md", "ANALYSIS_METHOD.md",
+        "build_windows.bat", "build_portable.py", "create_demo_data.py", "cap_s.spec", "README_PORTABLE.md", "ANALYSIS_METHOD.md", "SCIENTIFIC_MODE.md",
     )]
     files.extend(sorted((PROJECT / "cap_s").glob("*.py")))
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -87,6 +87,7 @@ def main() -> None:
             shutil.copytree(examples, share / "ExampleData")
             shutil.copy2(PROJECT / "README_PORTABLE.md", share / "README.md")
             shutil.copy2(PROJECT / "ANALYSIS_METHOD.md", share / "ANALYSIS_METHOD.md")
+            shutil.copy2(PROJECT / "SCIENTIFIC_MODE.md", share / "SCIENTIFIC_MODE.md")
             archive = work / f"{share.name}.zip"
             if sys.platform == "darwin":
                 run(["ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", str(share), str(archive)])
@@ -106,6 +107,7 @@ def main() -> None:
             delivered.append(destination)
 
     shutil.copy2(PROJECT / "README_PORTABLE.md", output / "README.md")
+    shutil.copy2(PROJECT / "SCIENTIFIC_MODE.md", output / "SCIENTIFIC_MODE.md")
     records = []
     for path in delivered:
         with path.open("rb") as stream:

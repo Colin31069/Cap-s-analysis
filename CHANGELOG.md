@@ -322,3 +322,9 @@ Append-only record of AI agent changes for this workspace.
 - Files: `releases/cap-s/1.0.5/SOP0006_Cap-s-Analysis操作SOP.docx`, `CHANGELOG.md`
 - Verification: Rendered the document to eight pages and visually reviewed all rendered pages; checked the latest calculation pages in Microsoft Word at 100%; confirmed the screenshot placeholder count is zero, the prior SOP reference file checksum is unchanged, and the package audit retained the reference template parts outside the planned document/style/footer updates and added embedded images.
 - Limits: Only two genuine CapSStudio interface screenshots were available; remaining workflow steps are described in text and no unobserved interface screenshots were fabricated.
+
+## 2026-12-22 17:30:55 (Asia/Taipei) — General scientific analysis feature preview
+
+- Added an isolated scientific mode to CAP-S Studio, with LCR Cp/D and configurable CSV/TSV/TXT/XLSX import, descriptive statistics, four plot types, and safe Excel/CSV/image exports. Existing CAP-S drop-aligned workflow is unchanged.
+- Files: cap-s-studio/cap_s/scientific.py, scientific_plotting.py, scientific_gui.py, gui.py; cap-s-studio/tests/test_scientific.py, test_product_entrypoint.py; cap-s-studio/build_portable.py, SCIENTIFIC_MODE.md, README_PORTABLE.md; README.md; docs/change_reports/version_20261222_scientific_mode.html; CHANGELOG.md.
+- Verification: cd cap-s-studio && MPLBACKEND=Agg python -m unittest discover -s tests -q (64 passed); python -m py_compile main.py cap_s/*.py passed; GUI module import passed. GUI native smoke tests and release packaging remain pending.

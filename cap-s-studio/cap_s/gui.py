@@ -101,12 +101,17 @@ class ErrorBandViewerApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._redraw()
 
+    def open_scientific(self) -> None:
+        from .scientific_gui import ScientificWindow
+        ScientificWindow(self)
+
     def _create_band_widgets(self) -> None:
         outer = ttk.Frame(self, padding=16)
         outer.pack(fill=tk.BOTH, expand=True)
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(2, weight=1)
         ttk.Label(outer, text="Cap-s data analysis", font=("TkDefaultFont", 20, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Button(outer, text="通用科學數據分析…", command=self.open_scientific).grid(row=0, column=0, sticky="e")
         ttk.Label(outer, textvariable=self.progress_var, foreground=self._hint_color).grid(row=1, column=0, sticky="w", pady=(4, 14))
         body = ttk.Frame(outer)
         body.grid(row=2, column=0, sticky="nsew")

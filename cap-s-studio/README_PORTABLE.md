@@ -4,6 +4,10 @@ CAP-S 專用 Python／Tk 程式：每組一條平均曲線，搭配半透明誤�
 
 此程式的入口是本資料夾的 `main.py`，套件為 `cap_s/`，與舊 `Python version/skin_analysis/`、`desktop-tauri/` 使用不同產品名稱與打包入口。介面只提供組別、單位、誤差帶、製圖與匯出。
 
+## 通用科學數據分析（預覽）
+
+在原程式右上方按「通用科學數據分析…」。支援 LCR Cp/D CSV、通用 CSV/TSV/TXT/XLSX、分組統計、平均誤差帶、散點與盒鬚圖及 Excel/CSV/圖片匯出；詳見 [使用與分析方法](./SCIENTIFIC_MODE.md)。原有反應分析仍可照常使用。
+
 ## 開啟程式
 
 - **macOS 原生包**：解壓縮後開啟 `CapSStudio.app`。不需要安裝 Python；包名標示 `arm64` 或 `x86_64`，需符合電腦架構。本機製作的包未經 Apple 公證；如系統阻擋，依 macOS 的「隱私權與安全性」提示允許開啟。

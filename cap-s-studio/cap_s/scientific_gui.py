@@ -1,0 +1,320 @@
+"""Independent window; legacy CAP-S workflow remains unchanged."""
+from __future__ import annotations
+
+from pathlib import Path
+from queue import Empty, Queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.figure import Figure
+
+from .scientific import Settings, discover, inspect_columns, load, RESULT_SUFFIX
+from .scientific_plotting import render, export_xlsx, export_csv
+
+
+class ScientificWindow(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("CAP-S Studio | 通用科學數據分析")
+        self.geometry("1180x800")
+        self.minsize(900, 650)
+        self.result = None
+        self.groups = {}
+        self.scanned = None
+        self.queue = Queue()
+        self.busy = False
+        self.closed = False
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        defaults = {"root": "", "source": "LCR", "y": "Cp (pF)", "x": "", "header": "1", "sheet": "",
+                    "delimiter": "auto", "scale": "1", "interval": "", "transform": "Raw", "baseline": "1",
+                    "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": ""}
+        self.v = {k: tk.StringVar(self, value=v) for k, v in defaults.items()}
+        self.aligned = tk.BooleanVar(self, value=False)
+        self.grid_enabled = tk.BooleanVar(self, value=False)
+        self.status = tk.StringVar(self, value="選擇資料夾；每個資料夾為一組，每個檔案為一次重複量測。")
+        self.controls = []
+        outer = ttk.Frame(self, padding=12)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="通用科學數據分析", font=("TkDefaultFont", 19, "bold")).pack(anchor="w")
+        ttk.Label(outer, textvariable=self.status, wraplength=1000).pack(anchor="w", pady=6)
+        body = ttk.Frame(outer)
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y", padx=(0, 12))
+        sc = tk.Canvas(left, width=345, highlightthickness=0)
+        sc.pack(side="left", fill="y", expand=True)
+        bar = ttk.Scrollbar(left, orient="vertical", command=sc.yview)
+        bar.pack(side="right", fill="y")
+        sc.configure(yscrollcommand=bar.set)
+        panel = ttk.Frame(sc, padding=6)
+        win = sc.create_window(0, 0, window=panel, anchor="nw")
+        panel.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox("all")))
+        sc.bind("<Configure>", lambda e: sc.itemconfigure(win, width=e.width))
+        panel.columnconfigure(1, weight=1)
+        self.panel = panel
+        self.row = 0
+        self.field("資料來源", "source", ("LCR", "Table"))
+        self.field("資料夾", "root")
+        self.button("瀏覽資料夾", self.choose)
+        self.button("掃描組別", self.scan)
+        ttk.Label(panel, text="選擇比較組別（可複選）").grid(row=self.row, columnspan=2, sticky="w")
+        self.row += 1
+        self.listbox = tk.Listbox(panel, selectmode="extended", exportselection=False, height=5)
+        self.listbox.grid(row=self.row, columnspan=2, sticky="ew", pady=4)
+        self.row += 1
+        self.controls.append((self.listbox, "normal"))
+        self.button("全選組別", self.select_all)
+        self.field("表頭列（Table）", "header")
+        self.field("Excel 工作表（選填）", "sheet")
+        self.field("分隔符號（Table）", "delimiter", ("auto", "comma", "tab", "semicolon"))
+        self.button("偵測所選組別首檔欄位", self.columns)
+        self.ycombo = self.field("Y 欄位 / LCR 通道", "y", ("Cp (pF)", "D"), editable=True)
+        self.xcombo = self.field("X 欄位（空白=序號）", "x", ("",), editable=True)
+        self.field("取樣間隔秒（選填）", "interval")
+        self.field("數值倍率", "scale")
+        self.field("X 標籤（選填）", "xlabel")
+        self.field("Y 標籤（選填）", "ylabel")
+        self.field("轉換", "transform", ("Raw", "Delta", "Percent"))
+        self.field("Baseline 筆數", "baseline")
+        self.field("圖表", "kind", ("Scatter + Mean + Error Bar", "Mean + Error Band", "Box Plot + Scatter", "Raw Curves"))
+        self.field("誤差", "error", ("SD", "SEM", "95% CI"))
+        self.field("標題（選填）", "title")
+        self.check("已確認各次量測的 X 可逐點對齊", self.aligned)
+        self.check("顯示格線", self.grid_enabled)
+        self.button("分析與製圖", self.analyze)
+        self.image_button = self.button("匯出 PNG / PDF / SVG", self.save_image)
+        self.xlsx_button = self.button("匯出 Excel 數據與統計", self.save_xlsx)
+        self.csv_button = self.button("匯出目前圖表 CSV", self.save_csv)
+        right = ttk.Frame(body)
+        right.pack(side="right", fill="both", expand=True)
+        self.figure = Figure(figsize=(8, 6), layout="constrained")
+        self.ax = self.figure.add_subplot(111)
+        self.ax.set_axis_off()
+        self.canvas = FigureCanvasTkAgg(self.figure, master=right)
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        NavigationToolbar2Tk(self.canvas, right)
+        self.canvas.draw()
+        self.listbox.bind("<<ListboxSelect>>", self.invalidate)
+        for variable in (*self.v.values(), self.aligned, self.grid_enabled):
+            variable.trace_add("write", self.invalidate)
+        self.v["source"].trace_add("write", self.source_changed)
+        self.invalidate()
+
+    def field(self, label, key, options=None, editable=False):
+        ttk.Label(self.panel, text=label).grid(row=self.row, column=0, sticky="w", pady=2)
+        state = "normal" if options is None or editable else "readonly"
+        widget = (ttk.Entry(self.panel, textvariable=self.v[key], width=17) if options is None
+                  else ttk.Combobox(self.panel, textvariable=self.v[key], values=options, state=state, width=17))
+        widget.grid(row=self.row, column=1, sticky="ew", pady=2)
+        self.row += 1
+        self.controls.append((widget, state))
+        return widget
+
+    def button(self, text, command):
+        widget = ttk.Button(self.panel, text=text, command=command)
+        widget.grid(row=self.row, columnspan=2, sticky="ew", pady=3)
+        self.row += 1
+        self.controls.append((widget, "normal"))
+        return widget
+
+    def check(self, text, variable):
+        widget = ttk.Checkbutton(self.panel, text=text, variable=variable)
+        widget.grid(row=self.row, columnspan=2, sticky="w", pady=2)
+        self.row += 1
+        self.controls.append((widget, "normal"))
+
+    def invalidate(self, *_):
+        if self.busy:
+            return
+        self.result = None
+        self.image_button.configure(state="disabled")
+        self.xlsx_button.configure(state="disabled")
+        self.csv_button.configure(state="disabled")
+        self.ax.clear()
+        self.ax.set_axis_off()
+        self.canvas.draw_idle()
+
+    def source_changed(self, *_):
+        self.groups = {}
+        self.scanned = None
+        self.listbox.delete(0, "end")
+        if self.v["source"].get() == "LCR":
+            self.ycombo.configure(values=("Cp (pF)", "D"))
+            self.v["y"].set("Cp (pF)")
+            self.v["x"].set("")
+        else:
+            self.ycombo.configure(values=())
+            self.xcombo.configure(values=("",))
+            self.v["y"].set("")
+        self.aligned.set(False)
+
+    def choose(self):
+        path = filedialog.askdirectory(parent=self)
+        if path:
+            self.v["root"].set(path)
+            self.scan()
+
+    def select_all(self):
+        self.listbox.selection_set(0, "end")
+        self.invalidate()
+
+    def root_path(self):
+        text = self.v["root"].get().strip()
+        if not text:
+            raise ValueError("請先選擇資料夾。")
+        return Path(text).expanduser().resolve()
+
+    def scan(self):
+        try:
+            root, source = self.root_path(), self.v["source"].get()
+            groups = discover(root, source)
+            if not groups:
+                raise ValueError("找不到支援的檔案。")
+            self.groups, self.scanned = groups, (root, source)
+            self.listbox.delete(0, "end")
+            for name, paths in groups.items():
+                self.listbox.insert("end", f"{name} · {len(paths)} files")
+            self.select_all()
+            self.status.set(f"找到 {len(groups)} 組、{sum(map(len, groups.values()))} 個檔案。")
+        except Exception as exc:
+            self.groups, self.scanned = {}, None
+            self.listbox.delete(0, "end")
+            messagebox.showerror("掃描失敗", str(exc), parent=self)
+
+    def settings(self):
+        v = {k: var.get().strip() for k, var in self.v.items()}
+        delim = {"auto": "auto", "comma": ",", "tab": "\t", "semicolon": ";"}[v["delimiter"]]
+        return Settings(source=v["source"], y_column=v["y"], x_column=v["x"], header_row=int(v["header"]),
+                        sheet=v["sheet"], delimiter=delim, scale=float(v["scale"]), transform=v["transform"],
+                        baseline_points=int(v["baseline"]), interval=float(v["interval"]) if v["interval"] else None,
+                        x_label=v["xlabel"], y_label=v["ylabel"])
+
+    def selected_groups(self):
+        if self.scanned != (self.root_path(), self.v["source"].get()):
+            raise ValueError("資料來源或路徑已改變；請重新掃描。")
+        names = list(self.groups)
+        selected = {names[i]: self.groups[names[i]] for i in self.listbox.curselection()}
+        if not selected:
+            raise ValueError("請選擇至少一組。")
+        return selected
+
+    def columns(self):
+        try:
+            groups = self.selected_groups()
+            names = inspect_columns(next(iter(groups.values()))[0], self.settings())
+            self.ycombo.configure(values=names)
+            self.xcombo.configure(values=("", *names) if self.v["source"].get() != "LCR" else ("",))
+            if names and self.v["y"].get() not in names:
+                self.v["y"].set(names[0])
+            self.status.set("已讀取首檔表頭；分析時會驗證每個檔案。")
+        except Exception as exc:
+            messagebox.showerror("欄位偵測失敗", str(exc), parent=self)
+
+    def set_busy(self, busy):
+        self.busy = busy
+        for widget, state in self.controls:
+            widget.configure(state="disabled" if busy else state)
+        if not busy and self.result is None:
+            self.image_button.configure(state="disabled")
+            self.xlsx_button.configure(state="disabled")
+            self.csv_button.configure(state="disabled")
+
+    def analyze(self):
+        try:
+            root, groups, settings = self.root_path(), self.selected_groups(), self.settings()
+            if self.v["kind"].get() == "Mean + Error Band" and not self.aligned.get():
+                raise ValueError("請先確認重複量測 X 值具有逐點比較的物理意義。")
+            self.invalidate()
+            self.set_busy(True)
+            self.status.set("分析中…")
+        except Exception as exc:
+            messagebox.showerror("設定錯誤", str(exc), parent=self)
+            return
+        def worker():
+            try:
+                result = load(root, groups, settings, lambda a,b,c: self.queue.put(("progress", f"{a}/{b} · {c}")))
+                self.queue.put(("result", result))
+            except Exception as exc:
+                self.queue.put(("error", str(exc)))
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(80, self.poll)
+
+    def poll(self):
+        if self.closed:
+            return
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "progress":
+                    self.status.set(payload)
+                    continue
+                self.set_busy(False)
+                if kind == "error":
+                    self.status.set("分析失敗；沒有輸出。")
+                    messagebox.showerror("分析失敗", payload, parent=self)
+                    return
+                try:
+                    self.ax.set_axis_on()
+                    render(self.ax, payload, self.v["kind"].get(), self.v["error"].get(), self.v["title"].get(), self.grid_enabled.get())
+                    self.canvas.draw()
+                    self.result = payload
+                    self.image_button.configure(state="normal")
+                    self.xlsx_button.configure(state="normal")
+                    self.csv_button.configure(state="normal")
+                    self.status.set(f"完成：{len(payload.runs)} 次量測；{len(payload.notes)} 則注意事項。")
+                    if payload.notes:
+                        messagebox.showwarning("分析注意事項", "\n".join(payload.notes), parent=self)
+                except Exception as exc:
+                    self.invalidate()
+                    messagebox.showerror("製圖失敗", str(exc), parent=self)
+                return
+        except Empty:
+            self.after(80, self.poll)
+
+    def save_image(self):
+        if self.result is None:
+            return
+        file = filedialog.asksaveasfilename(parent=self, defaultextension=".png", filetypes=[("PNG", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")])
+        if file:
+            try:
+                path = Path(file)
+                if path.suffix.lower() not in {".png", ".pdf", ".svg"}:
+                    raise ValueError("請使用 PNG、PDF 或 SVG 副檔名。")
+                with path.open("xb") as out:
+                    try:
+                        self.figure.savefig(out, format=path.suffix[1:].lower(), dpi=600)
+                    except Exception:
+                        out.close()
+                        path.unlink(missing_ok=True)
+                        raise
+                self.status.set(f"已匯出 {file}")
+            except Exception as exc:
+                messagebox.showerror("匯出失敗", str(exc), parent=self)
+
+    def save_xlsx(self):
+        if self.result is None:
+            return
+        file = filedialog.asksaveasfilename(parent=self, initialfile="analysis" + RESULT_SUFFIX, defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
+        if file:
+            try:
+                export_xlsx(self.result, Path(file), self.v["error"].get(), self.aligned.get() and self.v["kind"].get() == "Mean + Error Band")
+                self.status.set(f"已匯出 {file}")
+            except Exception as exc:
+                messagebox.showerror("匯出失敗", str(exc), parent=self)
+
+    def save_csv(self):
+        if self.result is None:
+            return
+        file = filedialog.asksaveasfilename(parent=self, initialfile="analysis.cap-s-results.csv", defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if file:
+            try:
+                export_csv(self.result, Path(file), self.v["kind"].get(), self.v["error"].get())
+                self.status.set(f"已匯出 {file}")
+            except Exception as exc:
+                messagebox.showerror("匯出失敗", str(exc), parent=self)
+
+    def close(self):
+        self.closed = True
+        self.destroy()
