@@ -334,3 +334,10 @@ Append-only record of AI agent changes for this workspace.
 - Added configurable bidirectional sustained event detection, normalized phase curves, individual event-aligned curves, stable-stage summaries, review/manual override, and Excel/CSV event and stage export; LCR uses Cp as common reference for D. Original analysis remains unchanged.
 - Files: cap-s-studio/cap_s/three_stage.py, scientific.py, scientific_gui.py, scientific_plotting.py; tests/test_three_stage.py, test_product_entrypoint.py; SCIENTIFIC_MODE.md; CHANGELOG.md; docs/change_reports/version_20261222_three_stage.html.
 - Verification: 70 unit tests passed, Python compilation passed, three locally supplied real CSVs detected and rendered/exported successfully; original user data not committed. GUI native manual smoke test pending.
+
+## 2026-12-22 18:14:36 (Asia/Taipei) — Clarify stage alignment labels
+
+- Renamed the displayed Three-stage normalized mode to Three-stage aligned; default graph title identifies the selected Y transformation and X axis states normalized progress (not time). Retained the previous API name as an alias.
+- Stage labels now use three independent editable fields and update plotted labels and export settings live without recomputing or resetting events; empty fields fall back to defaults.
+- Files: cap-s-studio/cap_s/three_stage.py, scientific_plotting.py, scientific_gui.py; tests/test_three_stage.py; SCIENTIFIC_MODE.md; docs/change_reports/version_20261222_stage_labels.html; CHANGELOG.md.
+- Verification: 72 unit tests passed, Python compilation passed. Native GUI interaction still requires macOS smoke test.

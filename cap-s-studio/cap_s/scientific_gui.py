@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 from queue import Empty, Queue
 import threading
 import tkinter as tk
@@ -12,7 +13,7 @@ from matplotlib.figure import Figure
 
 from .scientific import Settings, discover, inspect_columns, load, RESULT_SUFFIX
 from .scientific_plotting import render, export_xlsx, export_csv
-from .three_stage import KINDS, StageSettings, analyze as detect_events, read_overrides, key_for
+from .three_stage import KINDS, STAGES, STAGE_ALIGNED, NORMALIZED_KINDS, StageSettings, analyze as detect_events, read_overrides, key_for
 
 
 class ScientificWindow(tk.Toplevel):
@@ -31,7 +32,7 @@ class ScientificWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         defaults = {"root": "", "source": "LCR", "y": "Cp (pF)", "x": "", "header": "1", "sheet": "",
                     "delimiter": "auto", "scale": "1", "interval": "", "transform": "Raw", "baseline": "1",
-                    "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": "", "min_stage": "8", "guard": "3", "direction": "Auto", "snr": "6", "stage_labels": "Stage 1, Stage 2, Stage 3", "overrides": ""}
+                    "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": "", "min_stage": "8", "guard": "3", "direction": "Auto", "snr": "6", "stage1": STAGES[0], "stage2": STAGES[1], "stage3": STAGES[2], "overrides": ""}
         self.v = {k: tk.StringVar(self, value=v) for k, v in defaults.items()}
         self.aligned = tk.BooleanVar(self, value=False)
         self.grid_enabled = tk.BooleanVar(self, value=False)
@@ -88,7 +89,8 @@ class ScientificWindow(tk.Toplevel):
         self.field("轉折前後排除筆數", "guard")
         self.field("第一事件方向", "direction", ("Auto", "Rise", "Fall"))
         self.field("最低訊噪比", "snr")
-        self.field("三階段名稱（逗號分隔）", "stage_labels")
+        for i in range(1,4):
+            self.field(f"階段 {i} 名稱", f"stage{i}")
         self.field("人工位置 CSV（選填）", "overrides")
         self.button("選擇人工位置 CSV", self.choose_overrides)
         self.check("顯示格線", self.grid_enabled)
@@ -107,7 +109,9 @@ class ScientificWindow(tk.Toplevel):
         NavigationToolbar2Tk(self.canvas, right)
         self.canvas.draw()
         self.listbox.bind("<<ListboxSelect>>", self.invalidate)
-        for variable in (*self.v.values(), self.aligned, self.grid_enabled):
+        for key, variable in self.v.items():
+            variable.trace_add("write", self.update_stage_labels if key in ("stage1","stage2","stage3") else self.invalidate)
+        for variable in (self.aligned, self.grid_enabled):
             variable.trace_add("write", self.invalidate)
         self.v["source"].trace_add("write", self.source_changed)
         self.invalidate()
@@ -134,6 +138,23 @@ class ScientificWindow(tk.Toplevel):
         widget.grid(row=self.row, columnspan=2, sticky="w", pady=2)
         self.row += 1
         self.controls.append((widget, "normal"))
+
+    def stage_labels(self):
+        return tuple(self.v[f"stage{i}"].get().strip() or STAGES[i-1] for i in range(1,4))
+
+    def update_stage_labels(self, *_):
+        # Names are presentation-only, so preserve detection and manual edits.
+        if self.busy or self.stage_result is None or self.result is None:
+            return
+        events, settings = self.stage_result
+        labels = self.stage_labels()
+        self.stage_result = (events, replace(settings, labels=labels))
+        kind = self.v["kind"].get()
+        if kind in NORMALIZED_KINDS:
+            self.ax.set_xticks([.5,1.5,2.5], labels)
+        elif kind == "Stage mean + error":
+            self.ax.set_xticks(range(3), labels)
+        self.canvas.draw_idle()
 
     def invalidate(self, *_):
         if self.busy:
@@ -238,14 +259,14 @@ class ScientificWindow(tk.Toplevel):
         try:
             root, groups, settings = self.root_path(), self.selected_groups(), self.settings()
             if self.v["kind"].get() == "Mean + Error Band" and not self.aligned.get():
-                raise ValueError("一般 Error Band 會依 X 自動對齊。若事件時間不同，請選 Three-stage normalized 或 Event 1 / 2 aligned。")
+                raise ValueError("一般 Error Band 會依 X 自動對齊。若事件時間不同，請選 Three-stage aligned 或 Event 1 / 2 aligned。")
             plot_kind = self.v["kind"].get()
             stage_settings = None
             overrides = {}
             if plot_kind in KINDS:
                 stage_settings = StageSettings(min_points=int(self.v["min_stage"].get()), guard_points=int(self.v["guard"].get()),
                     direction=self.v["direction"].get(), min_snr=float(self.v["snr"].get()),
-                    labels=tuple(s.strip() for s in self.v["stage_labels"].get().split(",")))
+                    labels=self.stage_labels())
                 overrides = read_overrides(self.v["overrides"].get().strip())
             self.invalidate()
             self.set_busy(True)

@@ -7,7 +7,10 @@ import numpy as np
 
 from .scientific import grouped, stats, error_width
 
-KINDS = ("Three-stage normalized", "Event 1 aligned", "Event 2 aligned", "Stage mean + error")
+STAGE_ALIGNED = "Three-stage aligned"
+# Keep the previous name as an API alias for existing scripts/tests.
+NORMALIZED_KINDS = (STAGE_ALIGNED, "Three-stage normalized")
+KINDS = (STAGE_ALIGNED, "Event 1 aligned", "Event 2 aligned", "Stage mean + error")
 STAGES = ("Stage 1", "Stage 2", "Stage 3")
 
 
@@ -197,7 +200,7 @@ def metrics(levels):
 def curves(result,events,settings,kind):
     output=[]
     for group,runs in grouped(result).items():
-        if kind=="Three-stage normalized":
+        if kind in NORMALIZED_KINDS:
             # Interpolate solely within each measured phase; normalized X is not time.
             for phase in range(3):
                 x=np.linspace(phase,phase+1,settings.normalized_points)

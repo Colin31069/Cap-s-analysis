@@ -9,7 +9,7 @@ from .scientific import grouped, stats, pointwise, run_means, error_width, RESUL
 
 
 def render_stage(ax, result, kind, stage, error="SD", title="", grid=False):
-    from .three_stage import curves
+    from .three_stage import curves, NORMALIZED_KINDS, STAGE_ALIGNED
     events, settings = stage
     ax.clear()
     groups = grouped(result)
@@ -28,16 +28,19 @@ def render_stage(ax, result, kind, stage, error="SD", title="", grid=False):
             if n>1:
                 width=error_width(sd,sem,n,error)
                 ax.fill_between(x,mean-width,mean+width,color=color,alpha=.18)
-        if kind=="Three-stage normalized":
+        if kind in NORMALIZED_KINDS:
             for j in (1,2):
                 ax.axvline(j, color="gray", linestyle="--", linewidth=.8)
             ax.set_xticks([.5,1.5,2.5],settings.labels)
-            ax.set_xlabel("Normalized stage progress (NOT time)")
+            ax.set_xlabel("Stage progress (normalized X-axis, not time)")
         else:
             ax.axvline(0,color="gray",linestyle="--",linewidth=.8)
             ax.set_xlabel("Time relative to event (s)" if result.settings.interval is not None else "Sample index relative to event")
     ax.set_ylabel(result.settings.y_name)
-    ax.set_title(title or f"{kind} ({error})")
+    # The X axis is normalized, not necessarily the signal amplitude.
+    display_kind = STAGE_ALIGNED if kind in NORMALIZED_KINDS else kind
+    y_mode = {"Raw": "Raw Y", "Delta": "Baseline-subtracted Y", "Percent": "Relative Y (%)"}[result.settings.transform]
+    ax.set_title(title or f"{display_kind} — {y_mode} (Mean ± {error})")
     ax.legend(loc="best",fontsize=8)
     if grid:
         ax.grid(True,alpha=.25)

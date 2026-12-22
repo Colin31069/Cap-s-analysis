@@ -5,7 +5,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from openpyxl import load_workbook
 from cap_s.scientific import Settings, Run, Result
-from cap_s.three_stage import StageSettings, detect, analyze, curves, stage_values, metrics, read_overrides
+from cap_s.three_stage import STAGE_ALIGNED, StageSettings, detect, analyze, curves, stage_values, metrics, read_overrides
 from cap_s.scientific_plotting import render, export_xlsx, export_csv
 
 
@@ -88,6 +88,51 @@ class ThreeStageTests(unittest.TestCase):
                     self.assertIsNone(book["Stage group stats"]["F2"].value)
                 finally:
                     book.close()
+
+    def test_stage_aligned_title_and_labels_do_not_change_y(self):
+        from dataclasses import replace
+        y=self.response(20,55,80)
+        root=Path(".").resolve()
+        run=Run("G",root/"sample.csv",np.arange(len(y)),y,y,{}, {})
+        result=Result(root,Settings(source="Table",y_column="Voltage (V)"),(run,),())
+        stage=StageSettings(labels=("Air","Water","Removal"))
+        events=analyze(result,stage)
+        fig=Figure()
+        ax=fig.add_subplot()
+        render(ax,result,STAGE_ALIGNED,stage=(events,stage))
+        self.assertEqual(ax.get_title(),"Three-stage aligned — Raw Y (Mean ± SD)")
+        self.assertEqual(ax.get_ylabel(),"Voltage (V)")
+        self.assertIn("normalized X-axis",ax.get_xlabel())
+        self.assertEqual([t.get_text() for t in ax.get_xticklabels()],["Air","Water","Removal"])
+        data_before=curves(result,events,stage,STAGE_ALIGNED)
+        renamed=replace(stage,labels=("Air, dry","Water","After removal"))
+        data_after=curves(result,events,renamed,"Three-stage normalized")
+        for before,after in zip(data_before,data_after):
+            np.testing.assert_array_equal(before[2],after[2])
+            np.testing.assert_array_equal(before[3][0],after[3][0])
+        for transform, text in (("Delta","Baseline-subtracted Y"),("Percent","Relative Y (%)")):
+            modified=replace(result,settings=replace(result.settings,transform=transform))
+            render(ax,modified,STAGE_ALIGNED,stage=(events,renamed))
+            self.assertIn(text,ax.get_title())
+        render(ax,result,STAGE_ALIGNED,title="Custom title",stage=(events,stage))
+        self.assertEqual(ax.get_title(),"Custom title")
+
+    def test_live_stage_names_preserve_event_object(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from cap_s.scientific_gui import ScientificWindow
+        events={"sample":detect(self.response(20,55,80))}
+        fig=Figure()
+        ax=fig.add_subplot()
+        window=SimpleNamespace(busy=False,result=object(),stage_result=(events,StageSettings()),ax=ax,
+                               canvas=Mock(),v={k:SimpleNamespace(get=lambda v=v:v) for k,v in {
+                                   "stage1":"Air","stage2":"Water, 1 mL","stage3":"","kind":STAGE_ALIGNED}.items()})
+        window.stage_labels=lambda:ScientificWindow.stage_labels(window)
+        ScientificWindow.update_stage_labels(window)
+        self.assertIs(window.stage_result[0],events)
+        self.assertEqual(window.stage_result[1].labels,("Air","Water, 1 mL","Stage 3"))
+        self.assertEqual([t.get_text() for t in ax.get_xticklabels()],["Air","Water, 1 mL","Stage 3"])
+        window.canvas.draw_idle.assert_called_once()
 
     def test_metrics(self):
         self.assertEqual(metrics([1,2,1]),(1,2,1,1,100,100,0))
