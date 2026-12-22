@@ -18,6 +18,9 @@ from .exclusions import current_excluded_file_names, unhonored_excluded_samples
 FORMATS = {".csv", ".tsv", ".txt", ".xlsx"}
 RESULT_SUFFIX = ".cap-s-results.xlsx"
 LCR_CHANNELS = {"Cp (pF)": "Cp(F)", "D": "D()"}
+TRANSFORMS = ("Raw", "Normalized", "Delta", "Percent")
+FIRST_N = "First N points"
+STAGE_1_BASELINE = "Stage 1 stable mean"
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,7 @@ class Settings:
     transform: str = "Raw"
     baseline_points: int = 1
     interval: float | None = None
+    baseline_reference: str = FIRST_N
 
     @property
     def x_name(self):
@@ -42,7 +46,13 @@ class Settings:
     @property
     def y_name(self):
         base = self.y_label or self.y_column
-        return "Relative change (%)" if self.transform == "Percent" else ("Δ " + base if self.transform == "Delta" else base)
+        if self.transform == "Normalized":
+            if not self.y_label and self.y_column in ("Cp (pF)", "D"):
+                return "Cp / Cp₀ (unitless)" if self.y_column == "Cp (pF)" else "D / D₀ (unitless)"
+            return "Y / Y₀ (unitless)"
+        if self.transform == "Percent":
+            return "Relative change (%)"
+        return "Δ " + base if self.transform == "Delta" else base
 
 
 @dataclass(frozen=True)
@@ -54,6 +64,8 @@ class Run:
     y: np.ndarray
     metadata: dict[str, str]
     channels: dict[str, np.ndarray]
+    baseline: float | None = None
+    baseline_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +172,28 @@ def _data(rows, start, columns):
                        for i, row in enumerate(rows[start:end], start)], dtype=float)
 
 
+def transform_values(raw, transform, baseline=None):
+    raw = np.asarray(raw, dtype=float)
+    if transform not in TRANSFORMS:
+        raise ValueError("未知數據轉換。")
+    if transform == "Raw":
+        y = raw.copy()
+    else:
+        if baseline is None or not np.isfinite(baseline):
+            raise ValueError("Baseline 必須是有限數值。")
+        if transform in ("Normalized", "Percent") and baseline == 0:
+            raise ValueError("Baseline 為零，無法計算歸一化或相對變化。")
+        if transform == "Normalized":
+            y = raw / baseline
+        elif transform == "Delta":
+            y = raw - baseline
+        else:
+            y = (raw - baseline) / baseline * 100
+    if not np.all(np.isfinite(y)):
+        raise ValueError("數值轉換溢位或含非有限值。")
+    return y
+
+
 def read_run(path: Path, group: str, settings: Settings) -> Run:
     if settings.source not in {"LCR", "Table"}:
         raise ValueError("不支援的來源。")
@@ -211,21 +245,19 @@ def read_run(path: Path, group: str, settings: Settings) -> Run:
     if not np.all(np.isfinite(x)) or np.any(np.diff(x) <= 0):
         raise ValueError("X 值必須有限且嚴格遞增。")
     raw = raw * settings.scale
-    y = raw.copy()
+    baseline = None
+    baseline_count = None
     if settings.transform != "Raw":
-        if settings.baseline_points > len(y):
+        if settings.baseline_reference != FIRST_N:
+            raise ValueError("階段基準需先讀取原始值，再執行事件分析。")
+        if settings.baseline_points > len(raw):
             raise ValueError("Baseline 筆數多於數據長度。")
-        baseline = np.mean(y[:settings.baseline_points])
-        y -= baseline
-        if settings.transform == "Percent":
-            if baseline == 0:
-                raise ValueError("Baseline 為零，無法計算相對變化。")
-            y = y / baseline * 100
-        elif settings.transform != "Delta":
-            raise ValueError("未知數據轉換。")
+        baseline_count = settings.baseline_points
+        baseline = float(np.mean(raw[:baseline_count]))
+    y = transform_values(raw, settings.transform, baseline)
     if not all(np.all(np.isfinite(a)) for a in (raw, y, *channels.values())):
         raise ValueError("數值轉換溢位或含非有限值。")
-    return Run(group, path, x, raw, y, metadata, channels)
+    return Run(group, path, x, raw, y, metadata, channels, baseline, baseline_count)
 
 
 def inspect_columns(path: Path, settings: Settings):

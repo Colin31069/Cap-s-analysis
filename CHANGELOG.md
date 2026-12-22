@@ -341,3 +341,10 @@ Append-only record of AI agent changes for this workspace.
 - Stage labels now use three independent editable fields and update plotted labels and export settings live without recomputing or resetting events; empty fields fall back to defaults.
 - Files: cap-s-studio/cap_s/three_stage.py, scientific_plotting.py, scientific_gui.py; tests/test_three_stage.py; SCIENTIFIC_MODE.md; docs/change_reports/version_20261222_stage_labels.html; CHANGELOG.md.
 - Verification: 72 unit tests passed, Python compilation passed. Native GUI interaction still requires macOS smoke test.
+
+## 2026-12-22 18:23:39 (Asia/Taipei) — Y normalization and stage baseline
+
+- Added Normalized (Y/Y₀) independently of X-axis alignment; preserved Raw, Delta and Percent. Stage analysis defaults to each run's own stable first-stage baseline and offers First N points. Detection uses raw data; event correction recalculates the transformed signal and baseline.
+- Run summary includes actual baseline, count, and transform; stage curve exports label Y units, transform and baseline source. Original Cp/D data and raw stage metrics remain intact.
+- Files: cap-s-studio/cap_s/scientific.py, three_stage.py, scientific_gui.py, scientific_plotting.py; tests/test_scientific.py, test_three_stage.py; SCIENTIFIC_MODE.md; docs/change_reports/version_20261222_y_transform.html; CHANGELOG.md.
+- Verification: 75 tests passed; Python compilation passed; all four transforms rendered and exported for three real locally supplied CSV files, not committed. Native macOS GUI manual check pending.

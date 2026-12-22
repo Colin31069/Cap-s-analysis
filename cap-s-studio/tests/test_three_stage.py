@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 from matplotlib.figure import Figure
 from openpyxl import load_workbook
-from cap_s.scientific import Settings, Run, Result
-from cap_s.three_stage import STAGE_ALIGNED, StageSettings, detect, analyze, curves, stage_values, metrics, read_overrides
+from cap_s.scientific import Settings, Run, Result, STAGE_1_BASELINE, FIRST_N, transform_values
+from cap_s.three_stage import STAGE_ALIGNED, StageSettings, detect, analyze, curves, stage_values, metrics, read_overrides, apply_stage_transform
 from cap_s.scientific_plotting import render, export_xlsx, export_csv
 
 
@@ -133,6 +133,65 @@ class ThreeStageTests(unittest.TestCase):
         self.assertEqual(window.stage_result[1].labels,("Air","Water, 1 mL","Stage 3"))
         self.assertEqual([t.get_text() for t in ax.get_xticklabels()],["Air","Water, 1 mL","Stage 3"])
         window.canvas.draw_idle.assert_called_once()
+
+    def test_per_run_stage_baseline_and_all_transforms(self):
+        from dataclasses import replace
+        root=Path(".").resolve()
+        runs=[]
+        for name,b,f in (("a",2.,2.),("b",4.,2.)):
+            y=np.r_[np.full(20,b),np.full(30,b*f),np.full(30,b)]
+            y[0]=b*1.1
+            runs.append(Run("G",root/f"{name}.csv",np.arange(len(y)),y,y,{},{}))
+        result=Result(root,Settings(source="Table", y_column="C (pF)"),tuple(runs),())
+        stage=StageSettings(min_points=5,guard_points=2)
+        events=analyze(result,stage)
+        for mode,expected in (("Raw",None),("Normalized",1.),("Delta",0.),("Percent",0.)):
+            requested=replace(result.settings,transform=mode,baseline_reference=STAGE_1_BASELINE)
+            transformed=apply_stage_transform(result,requested,events,stage)
+            for old,new in zip(result.runs,transformed.runs):
+                np.testing.assert_array_equal(old.raw,new.raw)
+                if expected is not None:
+                    np.testing.assert_allclose(stage_values(new,events[new.path.name],stage)[0],expected,atol=1e-12)
+                    self.assertEqual(new.baseline_count,18)
+                else:
+                    np.testing.assert_array_equal(new.y,old.y)
+        first=replace(result.settings,transform="Normalized",baseline_reference=FIRST_N,baseline_points=1)
+        self.assertAlmostEqual(apply_stage_transform(result,first,events,stage).runs[0].baseline,2.2)
+        # After an event correction, recompute the actual stage reference.
+        requested=replace(result.settings,transform="Normalized",baseline_reference=STAGE_1_BASELINE)
+        old=apply_stage_transform(result,requested,events,stage)
+        changed={**events,"a.csv":detect(result.runs[0].raw,stage,override=(18,50))}
+        new=apply_stage_transform(old,requested,changed,stage)
+        self.assertNotEqual(new.runs[0].baseline,old.runs[0].baseline)
+        self.assertEqual(new.runs[1].baseline,old.runs[1].baseline)
+        self.assertAlmostEqual(stage_values(new.runs[0],changed["a.csv"],stage)[0],1.)
+
+    def test_normalized_zero_and_export_reference(self):
+        with self.assertRaisesRegex(ValueError,"Baseline"):
+            transform_values([0,1],"Normalized",0.)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            y=self.response(20,55,80)
+            run=Run("A",root/"a.csv",np.arange(len(y)),y,y,{}, {})
+            result=Result(root,Settings(source="Table",y_column="Cp (pF)"),(run,),())
+            stage=StageSettings()
+            events=analyze(result,stage)
+            from dataclasses import replace
+            requested=replace(result.settings,transform="Normalized",baseline_reference=STAGE_1_BASELINE)
+            result=apply_stage_transform(result,requested,events,stage)
+            fig=Figure();ax=fig.add_subplot()
+            render(ax,result,STAGE_ALIGNED,stage=(events,stage))
+            self.assertIn("Normalized Y",ax.get_title())
+            self.assertIn("unitless",ax.get_ylabel())
+            path=root/"out.cap-s-results.xlsx"
+            export_xlsx(result,path,stage=(events,stage),kind=STAGE_ALIGNED)
+            book=load_workbook(path,data_only=True)
+            try:
+                self.assertAlmostEqual(book["Run summary"]["H2"].value,result.runs[0].baseline)
+                self.assertEqual(book["Stage plot"]["M2"].value,"Normalized")
+                self.assertEqual(book["Stage plot"]["N2"].value,STAGE_1_BASELINE)
+            finally:
+                book.close()
 
     def test_metrics(self):
         self.assertEqual(metrics([1,2,1]),(1,2,1,1,100,100,0))

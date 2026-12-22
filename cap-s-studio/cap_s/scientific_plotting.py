@@ -39,7 +39,7 @@ def render_stage(ax, result, kind, stage, error="SD", title="", grid=False):
     ax.set_ylabel(result.settings.y_name)
     # The X axis is normalized, not necessarily the signal amplitude.
     display_kind = STAGE_ALIGNED if kind in NORMALIZED_KINDS else kind
-    y_mode = {"Raw": "Raw Y", "Delta": "Baseline-subtracted Y", "Percent": "Relative Y (%)"}[result.settings.transform]
+    y_mode = {"Raw": "Raw Y", "Normalized": "Normalized Y (Y/Y₀)", "Delta": "Baseline-subtracted Y", "Percent": "Relative Y (%)"}[result.settings.transform]
     ax.set_title(title or f"{display_kind} — {y_mode} (Mean ± {error})")
     ax.legend(loc="best",fontsize=8)
     if grid:
@@ -140,7 +140,7 @@ def export_xlsx(result, path: Path, error="SD", include_pointwise=False, stage=N
     summary = wb.create_sheet("Group summary")
     _append(summary, ["Group", "n (runs)", "Mean of run means", "SD", "SEM", "95% CI lower", "95% CI upper", "CV (%)"])
     samples = wb.create_sheet("Run summary")
-    _append(samples, ["Group", "File", "Points", "Mean", "Within-run SD", "Min", "Max"])
+    _append(samples, ["Group", "File", "Points", "Mean", "Within-run SD", "Min", "Max", "Baseline (scaled raw)", "Baseline points", "Y transform"])
     for name, runs in groups.items():
         means = run_means(runs)
         mean, sd, sem, n = stats(means)
@@ -148,7 +148,7 @@ def export_xlsx(result, path: Path, error="SD", include_pointwise=False, stage=N
         _append(summary, [name, n, mean, sd, sem, mean-ci, mean+ci, sd/abs(mean)*100 if mean != 0 and result.settings.transform == "Raw" else None])
         for run in runs:
             _append(samples, [name, str(run.path.relative_to(result.root)), len(run.y), np.mean(run.y),
-                              np.std(run.y, ddof=1) if len(run.y)>1 else None, np.min(run.y), np.max(run.y)])
+                              np.std(run.y, ddof=1) if len(run.y)>1 else None, np.min(run.y), np.max(run.y), run.baseline, run.baseline_count, result.settings.transform])
     channels = ("Cp (pF)", "D") if result.settings.source == "LCR" else ()
     # Untransformed instrument channels and the exact plotted data, long-format for arbitrary X.
     # For LCR additionally provide wide sheets with all original values and empty trailing cells.
@@ -204,11 +204,11 @@ def export_xlsx(result, path: Path, error="SD", include_pointwise=False, stage=N
                 mean,sd,sem,n=stats(finite) if len(finite) else (np.nan,np.nan,np.nan,0)
                 _append(ws,[group,channel,name,n,mean,sd,sem])
         ws=wb.create_sheet("Stage plot")
-        _append(ws,["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind"])
+        _append(ws,["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind","Y label","Y transform","Baseline reference"])
         for group,phase,x,(mean,sd,sem,n) in curves(result,events,stage_settings,kind):
             width=error_width(sd,sem,n,error)
             for i,v in enumerate(x):
-                _append(ws,[group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind])
+                _append(ws,[group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind,result.settings.y_name,result.settings.transform,result.settings.baseline_reference])
     # Exclusive creation even if another program creates the file during export.
     with path.open("xb") as out:
         try:
@@ -237,11 +237,11 @@ def export_csv(result, path: Path, kind, error="SD", stage=None):
             if stage is not None:
                 from .three_stage import curves as stage_curves
                 events,stage_settings=stage
-                writer.writerow(["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind"])
+                writer.writerow(["Group","Phase","X","n","Mean","SD","SEM","Lower","Upper","Error","Plot kind","Y label","Y transform","Baseline reference"])
                 for group,phase,x,(mean,sd,sem,n) in stage_curves(result,events,stage_settings,kind):
                     width=error_width(sd,sem,n,error)
                     for i,v in enumerate(x):
-                        writer.writerow(safe([group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind]))
+                        writer.writerow(safe([group,phase+1,v,n,mean[i],sd[i],sem[i],mean[i]-width[i],mean[i]+width[i],error,kind,result.settings.y_name,result.settings.transform,result.settings.baseline_reference]))
             elif curves:
                 writer.writerow(["Group", "X", "n", "Mean", "SD", "SEM", "Lower", "Upper", "Error", "Y label", "Source files"])
                 for name, (x, (mean, sd, sem, n)) in curves.items():

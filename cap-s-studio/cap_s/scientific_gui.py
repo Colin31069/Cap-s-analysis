@@ -11,9 +11,9 @@ from tkinter import filedialog, messagebox, ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
-from .scientific import Settings, discover, inspect_columns, load, RESULT_SUFFIX
+from .scientific import Settings, discover, inspect_columns, load, RESULT_SUFFIX, TRANSFORMS, FIRST_N, STAGE_1_BASELINE
 from .scientific_plotting import render, export_xlsx, export_csv
-from .three_stage import KINDS, STAGES, STAGE_ALIGNED, NORMALIZED_KINDS, StageSettings, analyze as detect_events, read_overrides, key_for
+from .three_stage import KINDS, STAGES, STAGE_ALIGNED, NORMALIZED_KINDS, StageSettings, analyze as detect_events, read_overrides, key_for, apply_stage_transform
 
 
 class ScientificWindow(tk.Toplevel):
@@ -31,7 +31,7 @@ class ScientificWindow(tk.Toplevel):
         self.closed = False
         self.protocol("WM_DELETE_WINDOW", self.close)
         defaults = {"root": "", "source": "LCR", "y": "Cp (pF)", "x": "", "header": "1", "sheet": "",
-                    "delimiter": "auto", "scale": "1", "interval": "", "transform": "Raw", "baseline": "1",
+                    "delimiter": "auto", "scale": "1", "interval": "", "transform": "Raw", "baseline": "1", "baseline_reference": STAGE_1_BASELINE,
                     "xlabel": "", "ylabel": "", "kind": "Scatter + Mean + Error Bar", "error": "SD", "title": "", "min_stage": "8", "guard": "3", "direction": "Auto", "snr": "6", "stage1": STAGES[0], "stage2": STAGES[1], "stage3": STAGES[2], "overrides": ""}
         self.v = {k: tk.StringVar(self, value=v) for k, v in defaults.items()}
         self.aligned = tk.BooleanVar(self, value=False)
@@ -79,8 +79,9 @@ class ScientificWindow(tk.Toplevel):
         self.field("數值倍率", "scale")
         self.field("X 標籤（選填）", "xlabel")
         self.field("Y 標籤（選填）", "ylabel")
-        self.field("轉換", "transform", ("Raw", "Delta", "Percent"))
-        self.field("Baseline 筆數", "baseline")
+        self.field("Y 值轉換", "transform", TRANSFORMS)
+        self.field("三階段基準來源", "baseline_reference", (STAGE_1_BASELINE, FIRST_N))
+        self.field("Baseline 筆數（First N）", "baseline")
         self.field("圖表", "kind", ("Scatter + Mean + Error Bar", "Mean + Error Band", "Box Plot + Scatter", "Raw Curves", *KINDS))
         self.field("誤差", "error", ("SD", "SEM", "95% CI"))
         self.field("標題（選填）", "title")
@@ -222,7 +223,8 @@ class ScientificWindow(tk.Toplevel):
         return Settings(source=v["source"], y_column=v["y"], x_column=v["x"], header_row=int(v["header"]),
                         sheet=v["sheet"], delimiter=delim, scale=float(v["scale"]), transform=v["transform"],
                         baseline_points=int(v["baseline"]), interval=float(v["interval"]) if v["interval"] else None,
-                        x_label=v["xlabel"], y_label=v["ylabel"])
+                        x_label=v["xlabel"], y_label=v["ylabel"],
+                        baseline_reference=v["baseline_reference"] if v["kind"] in KINDS else FIRST_N)
 
     def selected_groups(self):
         if self.scanned != (self.root_path(), self.v["source"].get()):
@@ -276,8 +278,11 @@ class ScientificWindow(tk.Toplevel):
             return
         def worker():
             try:
-                result = load(root, groups, settings, lambda a,b,c: self.queue.put(("progress", f"{a}/{b} · {c}")))
+                load_settings = replace(settings, transform="Raw") if stage_settings else settings
+                result = load(root, groups, load_settings, lambda a,b,c: self.queue.put(("progress", f"{a}/{b} · {c}")))
                 stage = (detect_events(result,stage_settings,overrides),stage_settings) if stage_settings else None
+                if stage:
+                    result = apply_stage_transform(result, settings, stage[0], stage_settings)
                 self.queue.put(("result", (result,stage)))
             except Exception as exc:
                 self.queue.put(("error", str(exc)))
@@ -404,12 +409,17 @@ class ScientificWindow(tk.Toplevel):
             ax.set_ylabel("Cp (pF)" if r.channels else result.settings.y_column)
             canvas.draw_idle()
         def apply():
+            nonlocal events, result
             try:
                 k=selected.get();r=result.runs[keys.index(k)]
                 ref=r.channels.get("Cp (pF)",r.raw)
                 replacement=detect(ref,settings,(int(first.get())-1,int(second.get())-1))
-                events[k]=replacement
-                render(self.ax,result,self.v["kind"].get(),self.v["error"].get(),self.v["title"].get(),self.grid_enabled.get(),self.stage_result)
+                revised_events = {**events, k: replacement}
+                revised_result = apply_stage_transform(result, result.settings, revised_events, settings)
+                revised_stage = (revised_events, settings)
+                render(self.ax,revised_result,self.v["kind"].get(),self.v["error"].get(),self.v["title"].get(),self.grid_enabled.get(),revised_stage)
+                events, result = revised_events, revised_result
+                self.stage_result, self.result = revised_stage, revised_result
                 self.canvas.draw_idle()
                 update()
             except Exception as exc:

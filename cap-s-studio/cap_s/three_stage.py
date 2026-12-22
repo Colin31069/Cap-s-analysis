@@ -1,11 +1,11 @@
 """Generic reversible three-state response analysis, independent of file format."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import csv
 import numpy as np
 
-from .scientific import grouped, stats, error_width
+from .scientific import grouped, stats, error_width, transform_values, STAGE_1_BASELINE, FIRST_N
 
 STAGE_ALIGNED = "Three-stage aligned"
 # Keep the previous name as an API alias for existing scripts/tests.
@@ -184,6 +184,33 @@ def analyze(result, settings, overrides=None):
 
 def key_for(result,run):
     return run.path.relative_to(result.root).as_posix()
+
+
+def apply_stage_transform(result, requested_settings, events, stage_settings):
+    """Transform each run against its own baseline before interpolation/averaging."""
+    runs = []
+    for run in result.runs:
+        baseline = count = None
+        if requested_settings.transform != "Raw":
+            if requested_settings.baseline_reference == STAGE_1_BASELINE:
+                ev = events[key_for(result, run)]
+                span = slices(len(run.raw), ev.first, ev.second, stage_settings, stable=True)[0]
+                reference = run.raw[span]
+            elif requested_settings.baseline_reference == FIRST_N:
+                count = requested_settings.baseline_points
+                if not 1 <= count <= len(run.raw):
+                    raise ValueError(f"{key_for(result, run)}: Baseline 筆數無效。")
+                reference = run.raw[:count]
+            else:
+                raise ValueError("未知基準來源。")
+            count = len(reference)
+            baseline = float(np.mean(reference))
+        try:
+            y = transform_values(run.raw, requested_settings.transform, baseline)
+        except ValueError as exc:
+            raise ValueError(f"{key_for(result, run)}: {exc}") from exc
+        runs.append(replace(run, y=y, baseline=baseline, baseline_count=count))
+    return replace(result, settings=requested_settings, runs=tuple(runs))
 
 
 def stage_values(run,event,settings,values=None):

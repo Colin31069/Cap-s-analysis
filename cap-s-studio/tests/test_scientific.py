@@ -27,6 +27,19 @@ class ScientificTests(unittest.TestCase):
                         "\n".join(f"{v}E-12,0.014,0,0,9" for v in cp) + "\n")
         return path
 
+    def test_normalized_generic_first_n_and_zero(self):
+        from cap_s.scientific import Settings, read_run
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"sample.csv"
+            path.write_text("Y\n2\n4\n6\n")
+            run=read_run(path,"G",Settings(source="Table",y_column="Y",transform="Normalized",baseline_points=2))
+            np.testing.assert_allclose(run.y,[2/3,4/3,2])
+            self.assertEqual(run.baseline,3.)
+            self.assertEqual(run.baseline_count,2)
+            path.write_text("Y\n0\n2\n")
+            with self.assertRaisesRegex(ValueError,"Baseline"):
+                read_run(path,"G",Settings(source="Table",y_column="Y",transform="Normalized"))
+
     def test_27_repeats_two_pieces_and_excel(self):
         for group, count in [("gap 0.5",5), ("gap 0.7",5), ("gap 0.9",5), ("gap 1.1",6), ("gap 1.1 第二片",6)]:
             for i in range(count):
